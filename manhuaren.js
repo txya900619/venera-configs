@@ -4,7 +4,7 @@ class ManHuaRen extends ComicSource {
 
     key = "manhuaren"
 
-    version = "1.0.3"
+    version = "1.0.4"
 
     minAppVersion = "1.6.0"
 
@@ -81,6 +81,35 @@ class ManHuaRen extends ComicSource {
             },
             onLoginSuccess: () => {
                 this.deleteData('uid');
+            }
+        },
+        loginWithCookies: {
+            fields: [
+                "Cookie"
+            ],
+            validate: async (values) => {
+                let raw = (values && values[0]) ? values[0].trim() : '';
+                if (!raw) return false;
+                raw = raw.replace(/^cookie\s*:\s*/i, '');
+                let cookies = [];
+                for (let part of raw.split(';')) {
+                    let idx = part.indexOf('=');
+                    if (idx <= 0) continue;
+                    let name = part.slice(0, idx).trim();
+                    let value = part.slice(idx + 1).trim();
+                    // 跳过含逗号等非法字符的统计 Cookie（如 Hm_lvt_*），避免 Dart Cookie 解析报错
+                    if (!name || !value || /[,;\s"]/.test(value)) continue;
+                    cookies.push(new Cookie({
+                        name: name,
+                        value: value,
+                        domain: '.manhuaren.com'
+                    }));
+                }
+                if (cookies.length === 0) return false;
+                Network.deleteCookies('https://www.manhuaren.com');
+                Network.setCookies('https://www.manhuaren.com', cookies);
+                let uid = await this._getLoginUid();
+                return !!uid;
             }
         },
         logout: () => {
