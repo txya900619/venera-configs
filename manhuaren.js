@@ -4,7 +4,7 @@ class ManHuaRen extends ComicSource {
 
     key = "manhuaren"
 
-    version = "1.0.8"
+    version = "1.0.9"
 
     minAppVersion = "1.6.0"
 
@@ -994,17 +994,36 @@ class ManHuaRen extends ComicSource {
             let url = `${epId}/`;
             let res = await Network.get(url, this._buildHeaders());
             if (res.status !== 200) throw new Error('获取章节内容失败: ' + res.status);
-            let script = extractEvalScript(res.body || '');
+            let epHtml = res.body || '';
+            let script = extractEvalScript(epHtml);
             if (!script) {
                 let cnRes = await Network.get(
                     url,
                     Object.assign(this._buildHeaders(), { 'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8' })
                 );
                 if (cnRes.status === 200 && cnRes.body) {
-                    script = extractEvalScript(cnRes.body);
+                    epHtml = cnRes.body;
+                    script = extractEvalScript(epHtml);
                 }
             }
             if (!script) throw ('无法显示付费内容/章节不存在');
+
+            // 同步阅读进度到漫画人网站，使收藏列表显示「上次看到第几话」随之更新
+            try {
+                let cidMatch = epHtml.match(/var\s+DM5_CID\s*=\s*(\d+)/i) || epId.match(/\/m(\d+)/i);
+                let midMatch = epHtml.match(/var\s+DM5_MID\s*=\s*(\d+)/i);
+                let uidMatch = epHtml.match(/var\s+(?:USER_ID|DM5_USERID)\s*=\s*(\d+)/i);
+                let cid = cidMatch ? cidMatch[1] : null;
+                let mid = midMatch ? midMatch[1] : (this.comic.mid ? String(this.comic.mid) : null);
+                let uid = (uidMatch && uidMatch[1] !== '0') ? uidMatch[1] : this.loadData('uid');
+                if (cid && mid && uid && uid !== '0') {
+                    Network.post(
+                        `${this.baseUrl}/userdata.ashx`,
+                        this._buildAjaxHeaders(url),
+                        `cid=${cid}&mid=${mid}&page=1&uid=${encodeURIComponent(uid)}&language=1&tp=8`
+                    ).catch(() => {});
+                }
+            } catch (e) {}
 
             let pStart = script.indexOf("}('") + 3;
             let boundaryMatch = script.substring(pStart).match(/',(\d+),(\d+),'/);
