@@ -4,7 +4,7 @@ class ManHuaRen extends ComicSource {
 
     key = "manhuaren"
 
-    version = "1.0.11"
+    version = "1.0.12"
 
     minAppVersion = "1.6.0"
 
@@ -1008,23 +1008,6 @@ class ManHuaRen extends ComicSource {
             }
             if (!script) throw ('无法显示付费内容/章节不存在');
 
-            // 同步阅读进度到漫画人网站，使收藏列表显示「上次看到第几话」随之更新
-            try {
-                let cidMatch = epHtml.match(/var\s+DM5_CID\s*=\s*(\d+)/i) || epId.match(/\/m(\d+)/i);
-                let midMatch = epHtml.match(/var\s+DM5_MID\s*=\s*(\d+)/i);
-                let uidMatch = epHtml.match(/var\s+(?:USER_ID|DM5_USERID)\s*=\s*(\d+)/i);
-                let cid = cidMatch ? cidMatch[1] : null;
-                let mid = midMatch ? midMatch[1] : (this.comic.mid ? String(this.comic.mid) : null);
-                let uid = (uidMatch && uidMatch[1] !== '0') ? uidMatch[1] : this.loadData('uid');
-                if (cid && mid && uid && uid !== '0') {
-                    Network.post(
-                        `${this.baseUrl}/userdata.ashx`,
-                        this._buildAjaxHeaders(url),
-                        `cid=${cid}&mid=${mid}&page=1&uid=${encodeURIComponent(uid)}&language=1&tp=8`
-                    ).catch(() => {});
-                }
-            } catch (e) {}
-
             let pStart = script.indexOf("}('") + 3;
             let boundaryMatch = script.substring(pStart).match(/',(\d+),(\d+),'/);
             if (!boundaryMatch) throw new Error('无法解析脚本参数边界');
@@ -1492,17 +1475,11 @@ class ManHuaRen extends ComicSource {
                 doc.dispose();
             }
 
-            // 依照 loadNewBookmarker.js 迴圈抓完剩餘分頁（從 /bookmarker/ 初始 21 筆之後開始）
-            // 先抓取已顯示的數量之後的頁數，使用較大的 pagesize 減少請求次數，並加上逾時重試與保護
-            const initialPageSize = 21;
-            const pageSize = 50;
-            const maxLoopPages = 30;
-            // 若第 1 頁未滿 21 筆，代表已全部顯示完畢，不需再請求 dm5.ashx
-            if (comics.length >= initialPageSize) {
-                let startOffset = comics.length;
-                // 若用 pagesize=50，pageindex=1 會包含前 50 筆（自動去重），pageindex=2 為 51~100...
-                let startPage = Math.max(1, Math.floor(startOffset / pageSize) + 1);
-                for (let pageIndex = startPage; pageIndex <= maxLoopPages; pageIndex++) {
+            // 依照 loadNewBookmarker.js 迴圈抓完剩餘分頁（每次 21 筆）
+            const pageSize = 21;
+            const maxLoopPages = 50;
+            if (comics.length >= pageSize) {
+                for (let pageIndex = 2; pageIndex <= maxLoopPages; pageIndex++) {
                     let ajaxRes = null;
                     for (let attempt = 0; attempt < 2; attempt++) {
                         try {
@@ -1521,13 +1498,15 @@ class ManHuaRen extends ComicSource {
                     let moreComics = this._parseAjaxFavoriteItems(ajaxRes.body, toAbsUrl);
                     if (!moreComics || moreComics.length === 0) break;
 
+                    let added = 0;
                     for (let c of moreComics) {
                         if (!seen.has(c.id)) {
                             seen.add(c.id);
                             comics.push(c);
+                            added++;
                         }
                     }
-                    if (moreComics.length < pageSize) break;
+                    if (added === 0 || moreComics.length < pageSize) break;
                 }
             }
 
