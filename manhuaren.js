@@ -4,7 +4,7 @@ class ManHuaRen extends ComicSource {
 
     key = "manhuaren"
 
-    version = "1.0.0"
+    version = "1.0.2"
 
     minAppVersion = "1.6.0"
 
@@ -65,6 +65,122 @@ class ManHuaRen extends ComicSource {
             'sec-ch-ua-mobile': '?1',
             'sec-ch-ua-platform': '"Android"'
         }
+    }
+
+    // account related
+    account = {
+        loginWithWebview: {
+            url: "https://www.manhuaren.com/login/?from=%2fusercenter%2f",
+            checkStatus: (url, title) => {
+                if (!url) return false;
+                let lower = url.toLowerCase();
+                if (lower.includes('/login') || lower.includes('/register') || lower.includes('/back')) {
+                    return false;
+                }
+                return lower.includes('manhuaren.com/usercenter') || lower === 'https://www.manhuaren.com/' || lower === 'https://www.manhuaren.com';
+            },
+            onLoginSuccess: () => {
+                this.deleteData('uid');
+            }
+        },
+        logout: () => {
+            this.deleteData('uid');
+            Network.deleteCookies('https://www.manhuaren.com');
+        },
+        registerWebsite: "https://www.manhuaren.com/register/"
+    }
+
+    _buildAjaxHeaders(referer) {
+        return Object.assign(this._buildHeaders(), {
+            'accept': 'application/json, text/javascript, */*; q=0.01',
+            'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
+            'origin': this.baseUrl,
+            'referer': referer || (this.baseUrl + '/'),
+            'x-requested-with': 'XMLHttpRequest'
+        });
+    }
+
+    async _getLoginUid() {
+        try {
+            let res = await Network.get(
+                `${this.baseUrl}/showstatus.ashx?d=${Date.now()}`,
+                this._buildHeaders()
+            );
+            if (res.status === 200) {
+                let uid = (res.body || '').trim();
+                if (uid && uid !== '0' && /^\d+$/.test(uid)) {
+                    this.saveData('uid', uid);
+                    return uid;
+                }
+            }
+        } catch (e) {}
+        return null;
+    }
+
+    _extractMid(html) {
+        if (!html) return null;
+        let m = html.match(/var\s+DM5_COMIC_MID\s*=\s*(\d+)/i)
+            || html.match(/var\s+DM5_MID\s*=\s*(\d+)/i)
+            || html.match(/var\s+COMIC_MID\s*=\s*(\d+)/i)
+            || html.match(/var\s+mid\s*=\s*(\d+)/i)
+            || html.match(/mid["\s:]*(\d+)/i)
+            || html.match(/mid=(\d+)/i);
+        return m ? parseInt(m[1], 10) : null;
+    }
+
+    // 章节序号仅用于排列，不能作为ID：同号的上下篇、重制版、番外均保留原链接。
+    _chapterOrderKey(title) {
+        const text = String(title || "").replace(/[０-９]/g, value => String.fromCharCode(value.charCodeAt(0) - 0xFF10));
+        const chapter = text.match(/第\s*(\d+(?:\.\d+)?)\s*(?:话|話|回|集|章|節|节)/);
+        const volume = text.match(/(?:第\s*)?(\d+(?:\.\d+)?)\s*(?:卷|冊|册)/);
+        if (!chapter && !volume) return null;
+        let part = 0;
+        if (/[（(]\s*上(?:篇|半|集|部)?\s*[）)]/.test(text)) part = 1;
+        else if (/[（(]\s*中(?:篇|集|部)?\s*[）)]/.test(text)) part = 2;
+        else if (/[（(]\s*下(?:篇|半|集|部)?\s*[）)]/.test(text)) part = 3;
+        const numberedPart = text.match(/[（(]\s*(\d+)\s*[）)]/);
+        if (numberedPart) part = Number(numberedPart[1]);
+        return chapter ? { series: "chapter", volume: volume ? Number(volume[1]) : 0, number: Number(chapter[1]), part: part }
+            : { series: "volume", volume: 0, number: Number(volume[1]), part: part };
+    }
+
+    _normalizeChapterOrder(chapters) {
+        const entries = Array.from(chapters, ([id, title], position) => ({ id, title, position, key: this._chapterOrderKey(title) }));
+        const series = {};
+        for (const entry of entries) {
+            if (!entry.key) continue;
+            if (!series[entry.key.series]) series[entry.key.series] = [];
+            series[entry.key.series].push(entry);
+        }
+        const compare = (a, b) => a.key.volume - b.key.volume || a.key.number - b.key.number || a.key.part - b.key.part;
+        const compareChapter = (a, b) => a.key.volume - b.key.volume || a.key.number - b.key.number;
+        let changed = false;
+        for (const name of Object.keys(series)) {
+            const items = series[name];
+            if (items.length < 2) continue;
+            let ascending = 0, descending = 0;
+            for (let i = 1; i < items.length; i++) {
+                const direction = compareChapter(items[i - 1], items[i]);
+                if (direction < 0) ascending++;
+                if (direction > 0) descending++;
+            }
+            // 同一话的上下篇不参与主话号方向判定；整组只有同号时再比较上下篇。
+            if (!ascending && !descending) {
+                for (let i = 1; i < items.length; i++) {
+                    const direction = compare(items[i - 1], items[i]);
+                    if (direction < 0) ascending++;
+                    if (direction > 0) descending++;
+                }
+            }
+            // 只有整段明确倒序才重排，避免把本来正序或混合编排的目录整段翻转。
+            if (!descending || ascending) continue;
+            const sorted = items.slice().sort((a, b) => compare(a, b) || a.position - b.position);
+            for (let i = 0; i < items.length; i++) entries[items[i].position] = sorted[i];
+            changed = true;
+        }
+        if (!changed) return chapters;
+        // 无序号公告等保留原位置；分组之间不合并、不移动。
+        return new Map(entries.map(entry => [entry.id, entry.title]));
     }
 
     // explore page list
@@ -497,7 +613,7 @@ class ManHuaRen extends ComicSource {
 
             let res = await Network.get(
                 targetUrl,
-                this._buildHeaders()
+                Object.assign(this._buildHeaders(), { 'cache-time': 'no' })
             );
             if (res.status !== 200) {
                 throw `请求失败，状态码: ${res.status}，URL: ${targetUrl}`;
@@ -516,120 +632,124 @@ class ManHuaRen extends ComicSource {
             };
 
             let doc = new HtmlDocument(html);
+            let title, cover, author, status, description, tags, updateTime, starValue, chapters;
+            try {
+                title = doc.querySelector('p.detail-main-info-title')?.text?.trim()
+                    || doc.querySelector('span.normal-top-title')?.text?.trim()
+                    || doc.querySelector('title')?.text?.trim()?.replace(/漫画.*$/i, '')
+                    || '未知标题';
 
-            let title = doc.querySelector('p.detail-main-info-title')?.text?.trim()
-                || doc.querySelector('span.normal-top-title')?.text?.trim()
-                || doc.querySelector('title')?.text?.trim()?.replace(/漫画.*$/i, '')
-                || '未知标题';
+                let coverEl = doc.querySelector('.detail-main-cover img')
+                    || doc.querySelector('.detail-main-cover .cover-img img');
+                cover = toAbsUrl(coverEl?.attributes?.src || coverEl?.attributes?.['data-src'] || '');
 
-            let coverEl = doc.querySelector('.detail-main-cover img')
-                || doc.querySelector('.detail-main-cover .cover-img img');
-            let cover = toAbsUrl(coverEl?.attributes?.src || coverEl?.attributes?.['data-src'] || '');
-
-            let authorContainer = doc.querySelector('.detail-main-info-author');
-            let author = '未知作者';
-            if (authorContainer) {
-                let authors = [];
-                let links = authorContainer.querySelectorAll('a') || [];
-                for (let i = 0; i < links.length; i++) {
-                    let text = links[i].text?.trim();
-                    if (text) authors.push(text);
-                }
-                if (authors.length > 0) {
-                    author = authors.join('，');
+                let authorContainer = doc.querySelector('.detail-main-info-author');
+                author = '未知作者';
+                if (authorContainer) {
+                    let authors = [];
+                    let links = authorContainer.querySelectorAll('a') || [];
+                    for (let i = 0; i < links.length; i++) {
+                        let text = links[i].text?.trim();
+                        if (text) authors.push(text);
+                    }
+                    if (authors.length > 0) {
+                        author = authors.join('，');
+                    } else {
+                        let raw = authorContainer.text?.replace(/作者[:：]/, '').trim();
+                        if (raw) author = raw;
+                    }
                 } else {
-                    let raw = authorContainer.text?.replace(/作者[:：]/, '').trim();
-                    if (raw) author = raw;
-                }
-            } else {
-                let metaAuthor = doc.querySelector('meta[name="Author"]')?.attributes?.content;
-                if (metaAuthor) {
-                    author = metaAuthor.includes(':') ? metaAuthor.split(':').pop().trim() : metaAuthor.trim();
-                }
-            }
-
-            let status = doc.querySelector('.detail-list-title-1')?.text?.trim() || '未知状态';
-
-            let descriptionEl = doc.querySelector('.detail-desc');
-            let description = descriptionEl?.text?.trim() || '';
-            if (!description) {
-                description = doc.querySelector('meta[name="Description"]')?.attributes?.content || '';
-            }
-
-            let tags = [];
-            let tagElements = doc.querySelectorAll('.detail-main-info-class a') || [];
-            for (let i = 0; i < tagElements.length; i++) {
-                let tagText = tagElements[i].text?.trim();
-                if (tagText) tags.push(tagText);
-            }
-
-            let updateTime = doc.querySelector('.detail-list-title-3')?.text?.trim() || '';
-
-            let starValue = null;
-            let starElement = doc.querySelector('.detail-main-info-star');
-            if (starElement && starElement.attributes && starElement.attributes['class']) {
-                let starClass = starElement.attributes['class'];
-                let match = starClass.match(/star-(\d+)/i);
-                if (match && match[1]) {
-                    let num = parseInt(match[1], 10);
-                    if (!isNaN(num)) {
-                        starValue = num;
+                    let metaAuthor = doc.querySelector('meta[name="Author"]')?.attributes?.content;
+                    if (metaAuthor) {
+                        author = metaAuthor.includes(':') ? metaAuthor.split(':').pop().trim() : metaAuthor.trim();
                     }
                 }
-            }
 
-            let chapters = new Map();
-            let selectorItems = doc.querySelectorAll('.detail-selector .detail-selector-item');
-            
-            if (selectorItems.length > 0) {
-                for (let item of selectorItems) {
-                    let groupName = item.text?.trim();
-                    if (!groupName || groupName.includes('评论')) continue;
+                status = doc.querySelector('.detail-list-title-1')?.text?.trim() || '未知状态';
 
-                    let onclick = item.attributes['onclick'];
-                    let listId = null;
-                    if (onclick) {
-                        let match = onclick.match(/titleSelect\(.*?,.*?, *['"](.*?)['"]\)/);
-                        if (match) {
-                            listId = match[1];
+                let descriptionEl = doc.querySelector('.detail-desc');
+                description = descriptionEl?.text?.trim() || '';
+                if (!description) {
+                    description = doc.querySelector('meta[name="Description"]')?.attributes?.content || '';
+                }
+
+                tags = [];
+                let tagElements = doc.querySelectorAll('.detail-main-info-class a') || [];
+                for (let i = 0; i < tagElements.length; i++) {
+                    let tagText = tagElements[i].text?.trim();
+                    if (tagText) tags.push(tagText);
+                }
+
+                updateTime = doc.querySelector('.detail-list-title-3')?.text?.trim() || '';
+
+                starValue = null;
+                let starElement = doc.querySelector('.detail-main-info-star');
+                if (starElement && starElement.attributes && starElement.attributes['class']) {
+                    let starClass = starElement.attributes['class'];
+                    let match = starClass.match(/star-(\d+)/i);
+                    if (match && match[1]) {
+                        let num = parseInt(match[1], 10);
+                        if (!isNaN(num)) {
+                            starValue = num;
                         }
                     }
+                }
 
-                    if (listId) {
-                        let listEl = doc.getElementById(listId);
-                        if (listEl) {
-                            let groupChapters = new Map();
-                            let links = listEl.querySelectorAll('a.chapteritem');
-                            for (let link of links) {
-                                let href = link.attributes['href'];
-                                let title = link.text?.trim() || link.attributes['title']?.trim();
-                                if (href && title) {
-                                    if (!href.startsWith('http')) href = toAbsUrl(href);
-                                    groupChapters.set(href, title);
+                chapters = new Map();
+                let selectorItems = doc.querySelectorAll('.detail-selector .detail-selector-item');
+                
+                if (selectorItems.length > 0) {
+                    for (let item of selectorItems) {
+                        let groupName = item.text?.trim();
+                        if (!groupName || groupName.includes('评论')) continue;
+
+                        let onclick = item.attributes['onclick'];
+                        let listId = null;
+                        if (onclick) {
+                            let match = onclick.match(/titleSelect\(.*?,.*?, *['"](.*?)['"]\)/);
+                            if (match) {
+                                listId = match[1];
+                            }
+                        }
+
+                        if (listId) {
+                            let listEl = doc.getElementById(listId);
+                            if (listEl) {
+                                let groupChapters = new Map();
+                                let links = listEl.querySelectorAll('a.chapteritem');
+                                for (let link of links) {
+                                    let href = link.attributes['href'];
+                                    let title = link.text?.trim() || link.attributes['title']?.trim();
+                                    if (href && title) {
+                                        if (!href.startsWith('http')) href = toAbsUrl(href);
+                                        groupChapters.set(href, title);
+                                    }
+                                }
+                                if (groupChapters.size > 0) {
+                                    chapters.set(groupName, this._normalizeChapterOrder(groupChapters));
                                 }
                             }
-                            if (groupChapters.size > 0) {
-                                chapters.set(groupName, groupChapters);
-                            }
                         }
                     }
                 }
-            }
 
-            if (chapters.size === 0) {
-                let groupChapters = new Map();
-                let links = doc.querySelectorAll('a.chapteritem');
-                for (let link of links) {
-                    let href = link.attributes['href'];
-                    let title = link.text?.trim() || link.attributes['title']?.trim();
-                    if (href && title) {
-                        if (!href.startsWith('http')) href = toAbsUrl(href);
-                        groupChapters.set(href, title);
+                if (chapters.size === 0) {
+                    let groupChapters = new Map();
+                    let links = doc.querySelectorAll('a.chapteritem');
+                    for (let link of links) {
+                        let href = link.attributes['href'];
+                        let title = link.text?.trim() || link.attributes['title']?.trim();
+                        if (href && title) {
+                            if (!href.startsWith('http')) href = toAbsUrl(href);
+                            groupChapters.set(href, title);
+                        }
+                    }
+                    if (groupChapters.size > 0) {
+                        chapters.set('连载', this._normalizeChapterOrder(groupChapters));
                     }
                 }
-                if (groupChapters.size > 0) {
-                    chapters.set('连载', groupChapters);
-                }
+            } finally {
+                doc.dispose();
             }
 
             let parseRecommends = (htmlContent) => {
@@ -653,9 +773,28 @@ class ManHuaRen extends ComicSource {
             let recommends = parseRecommends(html);
 
             // 提取 mid
-            let midMatch = html.match(/mid["\s:]*(\d+)/i) || html.match(/var mid = (\d+)/i) || html.match(/mid=(\d+)/i) || html.match(/var DM5_MID = (\d+)/i) || html.match(/var COMIC_MID=(\d+)/i);
-            if (midMatch) {
-                this.comic.mid = parseInt(midMatch[1]);
+            let mid = this._extractMid(html);
+            if (mid) {
+                this.comic.mid = mid;
+            }
+
+            // 检查收藏状态（仅在已登录时查询）
+            let isFavorite = null;
+            if (mid) {
+                let uid = await this._getLoginUid();
+                if (uid) {
+                    try {
+                        let favRes = await Network.post(
+                            `${this.baseUrl}/userdata.ashx?d=${Date.now()}`,
+                            this._buildAjaxHeaders(targetUrl),
+                            `tp=7&mid=${mid}`
+                        );
+                        if (favRes.status === 200 && favRes.body) {
+                            let favData = JSON.parse(favRes.body);
+                            isFavorite = favData && favData.msg == "1";
+                        }
+                    } catch (e) {}
+                }
             }
 
             return new ComicDetails({
@@ -671,6 +810,7 @@ class ManHuaRen extends ComicSource {
                 recommend: recommends,
                 updateTime: updateTime,
                 stars: starValue,
+                isFavorite: isFavorite,
                 subId: this.comic.mid ? this.comic.mid.toString() : '73225'
             });
         },
@@ -687,13 +827,17 @@ class ManHuaRen extends ComicSource {
             if (res.status !== 200) throw new Error('获取章节内容失败: ' + res.status);
             let html = res.body;
             let document = new HtmlDocument(html);
-            let scripts = document.querySelectorAll("script");
             let script = null;
-            for (let s of scripts) {
-                if (s.innerHTML.includes('eval(function(p,a,c,k,e,d)')) {
-                    script = s.innerHTML;
-                    break;
+            try {
+                let scripts = document.querySelectorAll("script");
+                for (let s of scripts) {
+                    if (s.innerHTML.includes('eval(function(p,a,c,k,e,d)')) {
+                        script = s.innerHTML;
+                        break;
+                    }
                 }
+            } finally {
+                document.dispose();
             }
             if (!script) throw ('无法显示付费内容/章节不存在');
 
@@ -974,6 +1118,212 @@ class ManHuaRen extends ComicSource {
                 maxPage: replyTo? 1 : maxPage
             };
         },
+    }
+
+    // favorites related
+    favorites = {
+        multiFolder: false,
+        /**
+         * add or delete favorite
+         * @param comicId {string}
+         * @param folderId {string}
+         * @param isAdding {boolean}
+         * @param favoriteId {string?}
+         * @returns {Promise<any>}
+         */
+        addOrDelFavorite: async (comicId, folderId, isAdding, favoriteId) => {
+            let uid = await this._getLoginUid();
+            if (!uid) {
+                throw 'Login expired';
+            }
+
+            let targetUrl = comicId;
+            if (!targetUrl.startsWith('http')) {
+                if (targetUrl.startsWith('/')) targetUrl = this.baseUrl + targetUrl;
+                else targetUrl = this.baseUrl + '/' + targetUrl;
+            }
+
+            let mid = (this.comic.id === comicId && this.comic.mid) ? this.comic.mid : null;
+            if (!mid) {
+                let detailRes = await Network.get(targetUrl, this._buildHeaders());
+                if (detailRes.status !== 200) {
+                    throw `获取漫画信息失败，状态码: ${detailRes.status}`;
+                }
+                mid = this._extractMid(detailRes.body || '');
+            }
+            if (!mid) {
+                throw '无法获取漫画ID';
+            }
+
+            let body = `cid=0&mid=${mid}&page=1&uid=${encodeURIComponent(uid)}&language=1`;
+            if (!isAdding) {
+                body += '&cancel=1';
+            }
+
+            let res = await Network.post(
+                `${this.baseUrl}/bookmarker.ashx?d=${Date.now()}`,
+                this._buildAjaxHeaders(targetUrl),
+                body
+            );
+            if (res.status === 401) {
+                throw 'Login expired';
+            }
+            if (res.status !== 200) {
+                throw `操作收藏失败，状态码: ${res.status}`;
+            }
+
+            let msg = {};
+            try {
+                msg = JSON.parse(res.body || '{}');
+            } catch (e) {
+                throw '解析收藏响应失败';
+            }
+
+            if (msg.Value == '4') {
+                throw 'Login expired';
+            }
+            if (msg.Value == '1' || msg.Value == '0') {
+                return 'ok';
+            }
+            throw msg.Msg || '操作收藏失败';
+        },
+        /**
+         * load comics of the favorites
+         * @param page {number}
+         * @param folder {string?}
+         * @returns {Promise<{comics: Comic[], maxPage: number}>}
+         */
+        loadComics: async (page, folder) => {
+            let url = page > 1
+                ? `${this.baseUrl}/bookmarker/?page=${page}`
+                : `${this.baseUrl}/bookmarker/`;
+
+            let res = await Network.get(
+                url,
+                Object.assign(this._buildHeaders(), { 'cache-time': 'no' })
+            );
+            if (res.status === 401 || res.status === 302) {
+                throw 'Login expired';
+            }
+            if (res.status !== 200) {
+                throw `加载收藏失败，状态码: ${res.status}`;
+            }
+
+            let html = res.body || '';
+            if (html.includes('id="txt_name"') || html.includes('用户登录_漫画人')) {
+                throw 'Login expired';
+            }
+
+            let doc = new HtmlDocument(html);
+            try {
+                let comics = [];
+                let seen = new Set();
+                let toAbsUrl = (value) => {
+                    if (!value) return '';
+                    let trimmed = value.trim();
+                    if (trimmed.startsWith('http')) return trimmed;
+                    if (trimmed.startsWith('//')) return 'https:' + trimmed;
+                    if (trimmed.startsWith('/')) return this.baseUrl + trimmed;
+                    return this.baseUrl + '/' + trimmed;
+                };
+
+                let gridItems = doc.querySelectorAll('.manga-list-2 li, .manga-list li');
+                for (let item of gridItems) {
+                    let a = item.querySelector('.manga-list-2-title a')
+                        || item.querySelector('.manga-list-1-title a')
+                        || item.querySelector('a');
+                    if (!a) continue;
+
+                    let href = a.attributes['href'];
+                    if (!href || href.startsWith('javascript')) continue;
+                    href = toAbsUrl(href);
+                    if (seen.has(href)) continue;
+
+                    let title = a.attributes['title']?.trim()
+                        || item.querySelector('.manga-list-2-title')?.text?.trim()
+                        || item.querySelector('.manga-list-1-title')?.text?.trim()
+                        || a.text?.trim()
+                        || '';
+
+                    let img = item.querySelector('img');
+                    let cover = toAbsUrl(img ? (img.attributes['data-src'] || img.attributes['src'] || '') : '');
+
+                    let tip = item.querySelector('.manga-list-2-tip') || item.querySelector('.manga-list-1-tip');
+                    let desc = tip ? tip.text.trim() : '';
+
+                    let badgeNode = item.querySelector('.manga-list-1-cover-logo-font');
+                    let badge = badgeNode ? badgeNode.text.trim() : '';
+
+                    seen.add(href);
+                    comics.push(new Comic({
+                        id: href,
+                        title: title,
+                        cover: cover,
+                        description: desc,
+                        tags: badge ? [badge] : []
+                    }));
+                }
+
+                if (comics.length === 0) {
+                    let listItems = doc.querySelectorAll('.book-list > li');
+                    for (let item of listItems) {
+                        let link = item.querySelector('.book-list-info > a') || item.querySelector('a');
+                        let href = link?.attributes['href'];
+                        if (!href || href.startsWith('javascript')) continue;
+                        href = toAbsUrl(href);
+                        if (seen.has(href)) continue;
+
+                        let title = item.querySelector('.book-list-info-title')?.text?.trim()
+                            || link?.attributes['title']?.trim()
+                            || '';
+                        let coverEl = item.querySelector('.book-list-cover-img') || item.querySelector('img');
+                        let cover = toAbsUrl(coverEl ? (coverEl.attributes['data-src'] || coverEl.attributes['src'] || '') : '');
+                        let desc = item.querySelector('.book-list-info-desc')?.text?.trim() || '';
+
+                        let tags = [];
+                        let tagEls = item.querySelectorAll('.book-list-info-bottom-item');
+                        for (let t of tagEls) {
+                            let text = t.text.trim();
+                            if (text) tags.push(text);
+                        }
+                        let status = item.querySelector('.book-list-info-bottom-right-font')?.text?.trim();
+                        if (status) tags.push(status);
+
+                        seen.add(href);
+                        comics.push(new Comic({
+                            id: href,
+                            title: title,
+                            cover: cover,
+                            description: desc,
+                            tags: tags
+                        }));
+                    }
+                }
+
+                let maxPage = 1;
+                let pageLinks = doc.querySelectorAll('a[href*="page="], .pager a, .page a');
+                for (let link of pageLinks) {
+                    let href = link.attributes['href'] || '';
+                    let m = href.match(/[?&]page=(\d+)/i);
+                    if (m) {
+                        let p = parseInt(m[1], 10);
+                        if (!isNaN(p) && p > maxPage) maxPage = p;
+                    }
+                    let num = parseInt((link.text || '').trim(), 10);
+                    if (!isNaN(num) && num > maxPage) maxPage = num;
+                }
+                if (page > maxPage && comics.length === 0) {
+                    maxPage = page - 1;
+                }
+
+                return {
+                    comics: comics,
+                    maxPage: Math.max(1, maxPage)
+                };
+            } finally {
+                doc.dispose();
+            }
+        }
     }
 
 }
