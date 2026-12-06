@@ -4,7 +4,7 @@ class ManHuaRen extends ComicSource {
 
     key = "manhuaren"
 
-    version = "1.0.7"
+    version = "1.0.8"
 
     minAppVersion = "1.6.0"
 
@@ -849,6 +849,64 @@ class ManHuaRen extends ComicSource {
                 doc.dispose();
             }
 
+            // 若 zh-TW 未取得章節，自動退回 zh-CN 再嘗試一次，避免部分作品因語系判斷被隱藏
+            if (chapters.size === 0) {
+                try {
+                    let cnRes = await Network.get(
+                        targetUrl,
+                        Object.assign(this._buildHeaders(), {
+                            'cache-time': 'no',
+                            'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8'
+                        })
+                    );
+                    if (cnRes.status === 200 && cnRes.body) {
+                        let cnDoc = new HtmlDocument(cnRes.body);
+                        try {
+                            let cnSelectorItems = cnDoc.querySelectorAll('.detail-selector .detail-selector-item');
+                            if (cnSelectorItems.length > 0) {
+                                for (let item of cnSelectorItems) {
+                                    let groupName = item.text?.trim();
+                                    if (!groupName || groupName.includes('评论')) continue;
+                                    let onclick = item.attributes['onclick'];
+                                    let match = onclick && onclick.match(/titleSelect\(.*?,.*?, *['"](.*?)['"]\)/);
+                                    let listEl = match ? cnDoc.getElementById(match[1]) : null;
+                                    if (listEl) {
+                                        let groupChapters = new Map();
+                                        for (let link of listEl.querySelectorAll('a.chapteritem')) {
+                                            let href = link.attributes['href'];
+                                            let cTitle = link.text?.trim() || link.attributes['title']?.trim();
+                                            if (href && cTitle) {
+                                                if (!href.startsWith('http')) href = toAbsUrl(href);
+                                                groupChapters.set(href, cTitle);
+                                            }
+                                        }
+                                        if (groupChapters.size > 0) {
+                                            chapters.set(groupName, this._normalizeChapterOrder(groupChapters));
+                                        }
+                                    }
+                                }
+                            }
+                            if (chapters.size === 0) {
+                                let groupChapters = new Map();
+                                for (let link of cnDoc.querySelectorAll('a.chapteritem')) {
+                                    let href = link.attributes['href'];
+                                    let cTitle = link.text?.trim() || link.attributes['title']?.trim();
+                                    if (href && cTitle) {
+                                        if (!href.startsWith('http')) href = toAbsUrl(href);
+                                        groupChapters.set(href, cTitle);
+                                    }
+                                }
+                                if (groupChapters.size > 0) {
+                                    chapters.set('连载', this._normalizeChapterOrder(groupChapters));
+                                }
+                            }
+                        } finally {
+                            cnDoc.dispose();
+                        }
+                    }
+                } catch (e) {}
+            }
+
             let parseRecommends = (htmlContent) => {
                 let recs = [];
                 let recPattern = /<li[^>]*class=["'][^"']*(?:list-comic|rec|recommend)[^"']*["'][^>]*>[\s\S]*?<a[^>]*href=["']([^"']+)["'][^>]*>[\s\S]*?<img[^>]*src=["']([^"']+)["'][^>]*>[^<]*<\/a>[\s\S]*?<a[^>]*>\s*([^<]+)\s*<\/a>/gi;
@@ -919,22 +977,32 @@ class ManHuaRen extends ComicSource {
          * @returns {Promise<{images: string[]}>}
          */
         loadEp: async (comicId, epId) => {
+            let extractEvalScript = (pageHtml) => {
+                let d = new HtmlDocument(pageHtml);
+                try {
+                    for (let s of d.querySelectorAll("script")) {
+                        if (s.innerHTML.includes('eval(function(p,a,c,k,e,d)')) {
+                            return s.innerHTML;
+                        }
+                    }
+                } finally {
+                    d.dispose();
+                }
+                return null;
+            };
+
             let url = `${epId}/`;
             let res = await Network.get(url, this._buildHeaders());
             if (res.status !== 200) throw new Error('获取章节内容失败: ' + res.status);
-            let html = res.body;
-            let document = new HtmlDocument(html);
-            let script = null;
-            try {
-                let scripts = document.querySelectorAll("script");
-                for (let s of scripts) {
-                    if (s.innerHTML.includes('eval(function(p,a,c,k,e,d)')) {
-                        script = s.innerHTML;
-                        break;
-                    }
+            let script = extractEvalScript(res.body || '');
+            if (!script) {
+                let cnRes = await Network.get(
+                    url,
+                    Object.assign(this._buildHeaders(), { 'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8' })
+                );
+                if (cnRes.status === 200 && cnRes.body) {
+                    script = extractEvalScript(cnRes.body);
                 }
-            } finally {
-                document.dispose();
             }
             if (!script) throw ('无法显示付费内容/章节不存在');
 
@@ -1403,6 +1471,64 @@ class ManHuaRen extends ComicSource {
                 }
             } finally {
                 doc.dispose();
+            }
+
+            // 若 zh-TW 未取得章節，自動退回 zh-CN 再嘗試一次，避免部分作品因語系判斷被隱藏
+            if (chapters.size === 0) {
+                try {
+                    let cnRes = await Network.get(
+                        targetUrl,
+                        Object.assign(this._buildHeaders(), {
+                            'cache-time': 'no',
+                            'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8'
+                        })
+                    );
+                    if (cnRes.status === 200 && cnRes.body) {
+                        let cnDoc = new HtmlDocument(cnRes.body);
+                        try {
+                            let cnSelectorItems = cnDoc.querySelectorAll('.detail-selector .detail-selector-item');
+                            if (cnSelectorItems.length > 0) {
+                                for (let item of cnSelectorItems) {
+                                    let groupName = item.text?.trim();
+                                    if (!groupName || groupName.includes('评论')) continue;
+                                    let onclick = item.attributes['onclick'];
+                                    let match = onclick && onclick.match(/titleSelect\(.*?,.*?, *['"](.*?)['"]\)/);
+                                    let listEl = match ? cnDoc.getElementById(match[1]) : null;
+                                    if (listEl) {
+                                        let groupChapters = new Map();
+                                        for (let link of listEl.querySelectorAll('a.chapteritem')) {
+                                            let href = link.attributes['href'];
+                                            let cTitle = link.text?.trim() || link.attributes['title']?.trim();
+                                            if (href && cTitle) {
+                                                if (!href.startsWith('http')) href = toAbsUrl(href);
+                                                groupChapters.set(href, cTitle);
+                                            }
+                                        }
+                                        if (groupChapters.size > 0) {
+                                            chapters.set(groupName, this._normalizeChapterOrder(groupChapters));
+                                        }
+                                    }
+                                }
+                            }
+                            if (chapters.size === 0) {
+                                let groupChapters = new Map();
+                                for (let link of cnDoc.querySelectorAll('a.chapteritem')) {
+                                    let href = link.attributes['href'];
+                                    let cTitle = link.text?.trim() || link.attributes['title']?.trim();
+                                    if (href && cTitle) {
+                                        if (!href.startsWith('http')) href = toAbsUrl(href);
+                                        groupChapters.set(href, cTitle);
+                                    }
+                                }
+                                if (groupChapters.size > 0) {
+                                    chapters.set('连载', this._normalizeChapterOrder(groupChapters));
+                                }
+                            }
+                        } finally {
+                            cnDoc.dispose();
+                        }
+                    }
+                } catch (e) {}
             }
 
             // 依照 loadNewBookmarker.js 迴圈抓完剩餘分頁（每次 21 筆）
