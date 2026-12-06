@@ -4,7 +4,7 @@ class ManHuaRen extends ComicSource {
 
     key = "manhuaren"
 
-    version = "1.0.2"
+    version = "1.0.3"
 
     minAppVersion = "1.6.0"
 
@@ -1194,12 +1194,76 @@ class ManHuaRen extends ComicSource {
          * @returns {Promise<{comics: Comic[], maxPage: number}>}
          */
         loadComics: async (page, folder) => {
-            let url = page > 1
-                ? `${this.baseUrl}/bookmarker/?page=${page}`
-                : `${this.baseUrl}/bookmarker/`;
+            let uid = await this._getLoginUid();
+            if (!uid) {
+                throw 'Login expired';
+            }
 
+            let toAbsUrl = (value) => {
+                if (!value) return '';
+                let trimmed = value.trim();
+                if (trimmed.startsWith('http')) return trimmed;
+                if (trimmed.startsWith('//')) return 'https:' + trimmed;
+                if (trimmed.startsWith('/')) return this.baseUrl + trimmed;
+                return this.baseUrl + '/' + trimmed;
+            };
+
+            let pageSize = 24;
+            let ajaxUrl = `${this.baseUrl}/bookmarker/pagerdata.ashx?d=${Date.now()}`;
+            let ajaxRes = await Network.post(
+                ajaxUrl,
+                this._buildAjaxHeaders(`${this.baseUrl}/bookmarker/`),
+                `t=5&pageindex=${page}&ps=${pageSize}`
+            );
+
+            if (ajaxRes.status === 401 || ajaxRes.status === 302) {
+                throw 'Login expired';
+            }
+            if (ajaxRes.status === 200 && ajaxRes.body && ajaxRes.body.trim().startsWith('[')) {
+                let data = [];
+                try {
+                    data = JSON.parse(ajaxRes.body);
+                } catch (e) {
+                    throw '解析收藏列表失败';
+                }
+
+                let comics = [];
+                for (let item of data) {
+                    let rawUrl = (item.MangaUrl || '').trim();
+                    if (!rawUrl) continue;
+                    let href = rawUrl.startsWith('http')
+                        ? rawUrl
+                        : `${this.baseUrl}/${rawUrl.replace(/^\/+|\/+$/g, '')}/`;
+
+                    let title = (item.MName || '').trim();
+                    let cover = toAbsUrl(item.CoverUrl || '');
+                    let desc = item.LastReadChapter ? String(item.LastReadChapter).trim() : '未看';
+
+                    comics.push(new Comic({
+                        id: href,
+                        title: title,
+                        cover: cover,
+                        description: desc
+                    }));
+                }
+
+                let maxPage = comics.length >= pageSize ? page + 1 : page;
+                return {
+                    comics: comics,
+                    maxPage: Math.max(1, maxPage)
+                };
+            }
+
+            if (page > 1) {
+                return {
+                    comics: [],
+                    maxPage: page - 1
+                };
+            }
+
+            // Fallback: parse initial /bookmarker/ HTML if pagerdata.ashx returns empty
             let res = await Network.get(
-                url,
+                `${this.baseUrl}/bookmarker/`,
                 Object.assign(this._buildHeaders(), { 'cache-time': 'no' })
             );
             if (res.status === 401 || res.status === 302) {
@@ -1218,16 +1282,8 @@ class ManHuaRen extends ComicSource {
             try {
                 let comics = [];
                 let seen = new Set();
-                let toAbsUrl = (value) => {
-                    if (!value) return '';
-                    let trimmed = value.trim();
-                    if (trimmed.startsWith('http')) return trimmed;
-                    if (trimmed.startsWith('//')) return 'https:' + trimmed;
-                    if (trimmed.startsWith('/')) return this.baseUrl + trimmed;
-                    return this.baseUrl + '/' + trimmed;
-                };
 
-                let gridItems = doc.querySelectorAll('.manga-list-2 li, .manga-list li');
+                let gridItems = doc.querySelectorAll('.manga-list-2 li, .manga-list li, .classList li');
                 for (let item of gridItems) {
                     let a = item.querySelector('.manga-list-2-title a')
                         || item.querySelector('.manga-list-1-title a')
@@ -1242,13 +1298,16 @@ class ManHuaRen extends ComicSource {
                     let title = a.attributes['title']?.trim()
                         || item.querySelector('.manga-list-2-title')?.text?.trim()
                         || item.querySelector('.manga-list-1-title')?.text?.trim()
+                        || item.querySelector('p.l a')?.text?.trim()
                         || a.text?.trim()
                         || '';
 
                     let img = item.querySelector('img');
                     let cover = toAbsUrl(img ? (img.attributes['data-src'] || img.attributes['src'] || '') : '');
 
-                    let tip = item.querySelector('.manga-list-2-tip') || item.querySelector('.manga-list-1-tip');
+                    let tip = item.querySelector('.manga-list-2-tip')
+                        || item.querySelector('.manga-list-1-tip')
+                        || item.querySelector('p.s');
                     let desc = tip ? tip.text.trim() : '';
 
                     let badgeNode = item.querySelector('.manga-list-1-cover-logo-font');
@@ -1264,61 +1323,9 @@ class ManHuaRen extends ComicSource {
                     }));
                 }
 
-                if (comics.length === 0) {
-                    let listItems = doc.querySelectorAll('.book-list > li');
-                    for (let item of listItems) {
-                        let link = item.querySelector('.book-list-info > a') || item.querySelector('a');
-                        let href = link?.attributes['href'];
-                        if (!href || href.startsWith('javascript')) continue;
-                        href = toAbsUrl(href);
-                        if (seen.has(href)) continue;
-
-                        let title = item.querySelector('.book-list-info-title')?.text?.trim()
-                            || link?.attributes['title']?.trim()
-                            || '';
-                        let coverEl = item.querySelector('.book-list-cover-img') || item.querySelector('img');
-                        let cover = toAbsUrl(coverEl ? (coverEl.attributes['data-src'] || coverEl.attributes['src'] || '') : '');
-                        let desc = item.querySelector('.book-list-info-desc')?.text?.trim() || '';
-
-                        let tags = [];
-                        let tagEls = item.querySelectorAll('.book-list-info-bottom-item');
-                        for (let t of tagEls) {
-                            let text = t.text.trim();
-                            if (text) tags.push(text);
-                        }
-                        let status = item.querySelector('.book-list-info-bottom-right-font')?.text?.trim();
-                        if (status) tags.push(status);
-
-                        seen.add(href);
-                        comics.push(new Comic({
-                            id: href,
-                            title: title,
-                            cover: cover,
-                            description: desc,
-                            tags: tags
-                        }));
-                    }
-                }
-
-                let maxPage = 1;
-                let pageLinks = doc.querySelectorAll('a[href*="page="], .pager a, .page a');
-                for (let link of pageLinks) {
-                    let href = link.attributes['href'] || '';
-                    let m = href.match(/[?&]page=(\d+)/i);
-                    if (m) {
-                        let p = parseInt(m[1], 10);
-                        if (!isNaN(p) && p > maxPage) maxPage = p;
-                    }
-                    let num = parseInt((link.text || '').trim(), 10);
-                    if (!isNaN(num) && num > maxPage) maxPage = num;
-                }
-                if (page > maxPage && comics.length === 0) {
-                    maxPage = page - 1;
-                }
-
                 return {
                     comics: comics,
-                    maxPage: Math.max(1, maxPage)
+                    maxPage: 1
                 };
             } finally {
                 doc.dispose();
