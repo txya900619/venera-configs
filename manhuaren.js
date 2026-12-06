@@ -4,7 +4,7 @@ class ManHuaRen extends ComicSource {
 
     key = "manhuaren"
 
-    version = "1.0.6"
+    version = "1.0.7"
 
     minAppVersion = "1.6.0"
 
@@ -25,7 +25,7 @@ class ManHuaRen extends ComicSource {
             'user-agent': 'Mozilla/5.0 (Linux; Android 6.0; Nexus 5 Build/MRA58N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Mobile Safari/537.36',
             'accept': '*/*',
             'accept-encoding': 'gzip, deflate, br, zstd',
-            'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
+            'accept-language': 'zh-TW,zh;q=0.9,en;q=0.8',
             'cache-control': 'no-cache',
             'pragma': 'no-cache',
             'sec-ch-ua': '"Chromium";v="142", "Google Chrome";v="142", "Not_A Brand";v="99"',
@@ -50,7 +50,7 @@ class ManHuaRen extends ComicSource {
         return {
             'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
             'Accept-Encoding': 'gzip, deflate, br, zstd',
-            'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+            'Accept-Language': 'zh-TW,zh;q=0.9,en;q=0.8',
             'Cache-Control': 'no-cache',
             'Connection': 'keep-alive',
             //'Host': host || '',
@@ -537,7 +537,7 @@ class ManHuaRen extends ComicSource {
             let categoryHeaders = {
                 'accept': 'application/json, text/javascript, */*; q=0.01',
                 'accept-encoding': 'gzip, deflate, br, zstd',
-                'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
+                'accept-language': 'zh-TW,zh;q=0.9,en;q=0.8',
                 'cache-control': 'no-cache',
                 'connection': 'keep-alive',
                 'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
@@ -1058,7 +1058,7 @@ class ManHuaRen extends ComicSource {
             let headers = {
                 'accept': '*/*',
                 'accept-encoding': 'gzip, deflate, br, zstd',
-                'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
+                'accept-language': 'zh-TW,zh;q=0.9,en;q=0.8',
                 'cache-control': 'no-cache',
                 'connection': 'keep-alive',
                 'host': 'www.manhuaren.com',
@@ -1153,7 +1153,7 @@ class ManHuaRen extends ComicSource {
             let headers = {
                 'accept': '*/*',
                 'accept-encoding': 'gzip, deflate, br, zstd',
-                'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
+                'accept-language': 'zh-TW,zh;q=0.9,en;q=0.8',
                 'cache-control': 'no-cache',
                 'connection': 'keep-alive',
                 'host': 'www.manhuaren.com',
