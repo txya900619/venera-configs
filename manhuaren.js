@@ -4,7 +4,7 @@ class ManHuaRen extends ComicSource {
 
     key = "manhuaren"
 
-    version = "1.0.4"
+    version = "1.0.5"
 
     minAppVersion = "1.6.0"
 
@@ -210,6 +210,69 @@ class ManHuaRen extends ComicSource {
         if (!changed) return chapters;
         // 无序号公告等保留原位置；分组之间不合并、不移动。
         return new Map(entries.map(entry => [entry.id, entry.title]));
+    }
+
+    _parseAjaxFavoriteItems(body, toAbsUrl) {
+        let parsed;
+        try {
+            parsed = JSON.parse(body);
+        } catch (e) {
+            return null;
+        }
+        let items = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.UpdateComicItems) ? parsed.UpdateComicItems : null);
+        if (!items) return null;
+
+        let comics = [];
+        for (let item of items) {
+            let rawUrl = (item.MangaUrl || item.UrlKey || item.Url || '').trim();
+            if (!rawUrl) continue;
+            let href = rawUrl.startsWith('http')
+                ? rawUrl
+                : `${this.baseUrl}/${rawUrl.replace(/^\/+|\/+$/g, '')}/`;
+
+            let title = (item.MName || item.Title || item.Name || '').trim();
+            let cover = toAbsUrl(item.CoverUrl || item.ShowPicUrlB || item.ShowConver || item.Pic || '');
+            let desc = '';
+            if (item.LastReadChapter) desc = String(item.LastReadChapter).trim();
+            else if (item.ShowLastPartName) desc = String(item.ShowLastPartName).trim();
+
+            comics.push(new Comic({
+                id: href,
+                title: title,
+                cover: cover,
+                description: desc
+            }));
+        }
+        return comics;
+    }
+
+    _detectFavPagerConfig(html) {
+        if (!html) return null;
+        let scripts = html.match(/<script[\s\S]*?<\/script>/gi) || [];
+        for (let s of scripts) {
+            if (!/pagerdata\.ashx|dm5\.ashx|userdata\.ashx/i.test(s)) continue;
+            if (!/pageindex|onscroll|loadPage|loadSign/i.test(s)) continue;
+            let urlMatch = s.match(/url\s*:\s*['"]([^'"]*\.ashx[^'"]*)['"]/i);
+            let dataMatch = s.match(/data\s*:\s*\{([^}]+)\}/i);
+            let psMatch = s.match(/loadCount\s*=\s*(\d+)|pagesize\s*=\s*(\d+)/i);
+            let lpMatch = s.match(/loadPage\s*=\s*(\d+)/i);
+            if (urlMatch && dataMatch) {
+                let endpoint = urlMatch[1].split('?')[0].replace(/^\//, '');
+                let rawData = dataMatch[1];
+                let tMatch = rawData.match(/\bt\s*:\s*(\d+)/);
+                let tpMatch = rawData.match(/\btp\s*:\s*(\d+)/);
+                let actionMatch = rawData.match(/\baction\s*:\s*['"]([^'"]+)['"]/);
+                return {
+                    endpoint: endpoint,
+                    t: tMatch ? tMatch[1] : null,
+                    tp: tpMatch ? tpMatch[1] : null,
+                    action: actionMatch ? actionMatch[1] : null,
+                    ps: psMatch ? parseInt(psMatch[1] || psMatch[2], 10) : 12,
+                    startPage: lpMatch ? parseInt(lpMatch[1], 10) : 1
+                };
+            }
+        }
+        return null;
     }
 
     // explore page list
@@ -1223,11 +1286,6 @@ class ManHuaRen extends ComicSource {
          * @returns {Promise<{comics: Comic[], maxPage: number}>}
          */
         loadComics: async (page, folder) => {
-            let uid = await this._getLoginUid();
-            if (!uid) {
-                throw 'Login expired';
-            }
-
             let toAbsUrl = (value) => {
                 if (!value) return '';
                 let trimmed = value.trim();
@@ -1237,128 +1295,167 @@ class ManHuaRen extends ComicSource {
                 return this.baseUrl + '/' + trimmed;
             };
 
-            let pageSize = 24;
-            let ajaxUrl = `${this.baseUrl}/bookmarker/pagerdata.ashx?d=${Date.now()}`;
-            let ajaxRes = await Network.post(
-                ajaxUrl,
-                this._buildAjaxHeaders(`${this.baseUrl}/bookmarker/`),
-                `t=5&pageindex=${page}&ps=${pageSize}`
-            );
+            if (page === 1) {
+                this._favSeenIds = new Set();
+                this._favPagerConfig = null;
 
-            if (ajaxRes.status === 401 || ajaxRes.status === 302) {
-                throw 'Login expired';
-            }
-            if (ajaxRes.status === 200 && ajaxRes.body && ajaxRes.body.trim().startsWith('[')) {
-                let data = [];
+                let res = await Network.get(
+                    `${this.baseUrl}/bookmarker/`,
+                    Object.assign(this._buildHeaders(), { 'cache-time': 'no' })
+                );
+                if (res.status === 401 || res.status === 302) {
+                    throw 'Login expired';
+                }
+                if (res.status !== 200) {
+                    throw `加载收藏失败，状态码: ${res.status}`;
+                }
+
+                let html = res.body || '';
+                if (html.includes('id="txt_name"') || html.includes('用户登录_漫画人')) {
+                    throw 'Login expired';
+                }
+
+                this._favPagerConfig = this._detectFavPagerConfig(html);
+
+                let doc = new HtmlDocument(html);
                 try {
-                    data = JSON.parse(ajaxRes.body);
-                } catch (e) {
-                    throw '解析收藏列表失败';
+                    let comics = [];
+                    let gridItems = doc.querySelectorAll('.manga-list-2 li, .manga-list li, .classList li');
+                    for (let item of gridItems) {
+                        let a = item.querySelector('.manga-list-2-title a')
+                            || item.querySelector('.manga-list-1-title a')
+                            || item.querySelector('p.l a')
+                            || item.querySelector('a');
+                        if (!a) continue;
+
+                        let href = a.attributes['href'];
+                        if (!href || href.startsWith('javascript')) continue;
+                        href = toAbsUrl(href);
+                        if (this._favSeenIds.has(href)) continue;
+
+                        let title = a.attributes['title']?.trim()
+                            || item.querySelector('.manga-list-2-title')?.text?.trim()
+                            || item.querySelector('.manga-list-1-title')?.text?.trim()
+                            || item.querySelector('p.l a')?.text?.trim()
+                            || a.text?.trim()
+                            || '';
+
+                        let img = item.querySelector('img');
+                        let cover = toAbsUrl(img ? (img.attributes['data-src'] || img.attributes['src'] || '') : '');
+
+                        let tip = item.querySelector('.manga-list-2-tip')
+                            || item.querySelector('.manga-list-1-tip')
+                            || item.querySelector('p.s');
+                        let desc = tip ? tip.text.trim() : '';
+
+                        let badgeNode = item.querySelector('.manga-list-1-cover-logo-font');
+                        let badge = badgeNode ? badgeNode.text.trim() : '';
+
+                        this._favSeenIds.add(href);
+                        comics.push(new Comic({
+                            id: href,
+                            title: title,
+                            cover: cover,
+                            description: desc,
+                            tags: badge ? [badge] : []
+                        }));
+                    }
+
+                    if (comics.length === 0) {
+                        let listItems = doc.querySelectorAll('.book-list > li');
+                        for (let item of listItems) {
+                            let link = item.querySelector('.book-list-info > a') || item.querySelector('a');
+                            let href = link?.attributes['href'];
+                            if (!href || href.startsWith('javascript')) continue;
+                            href = toAbsUrl(href);
+                            if (this._favSeenIds.has(href)) continue;
+
+                            let title = item.querySelector('.book-list-info-title')?.text?.trim()
+                                || link?.attributes['title']?.trim()
+                                || '';
+                            let coverEl = item.querySelector('.book-list-cover-img') || item.querySelector('img');
+                            let cover = toAbsUrl(coverEl ? (coverEl.attributes['data-src'] || coverEl.attributes['src'] || '') : '');
+                            let desc = item.querySelector('.book-list-info-desc')?.text?.trim() || '';
+
+                            let tags = [];
+                            let tagEls = item.querySelectorAll('.book-list-info-bottom-item');
+                            for (let t of tagEls) {
+                                let text = t.text.trim();
+                                if (text) tags.push(text);
+                            }
+                            let status = item.querySelector('.book-list-info-bottom-right-font')?.text?.trim();
+                            if (status) tags.push(status);
+
+                            this._favSeenIds.add(href);
+                            comics.push(new Comic({
+                                id: href,
+                                title: title,
+                                cover: cover,
+                                description: desc,
+                                tags: tags
+                            }));
+                        }
+                    }
+
+                    return {
+                        comics: comics,
+                        maxPage: comics.length > 0 ? 2 : 1
+                    };
+                } finally {
+                    doc.dispose();
                 }
+            }
 
-                let comics = [];
-                for (let item of data) {
-                    let rawUrl = (item.MangaUrl || '').trim();
-                    if (!rawUrl) continue;
-                    let href = rawUrl.startsWith('http')
-                        ? rawUrl
-                        : `${this.baseUrl}/${rawUrl.replace(/^\/+|\/+$/g, '')}/`;
+            // page >= 2: 使用从页面侦测到的分页配置或常见接口加载后续收藏
+            if (!this._favSeenIds) this._favSeenIds = new Set();
+            let cfg = this._favPagerConfig;
+            let newComics = [];
 
-                    let title = (item.MName || '').trim();
-                    let cover = toAbsUrl(item.CoverUrl || '');
-                    let desc = item.LastReadChapter ? String(item.LastReadChapter).trim() : '未看';
-
-                    comics.push(new Comic({
-                        id: href,
-                        title: title,
-                        cover: cover,
-                        description: desc
-                    }));
+            let tryFetchAjax = async (endpoint, body) => {
+                let url = endpoint.startsWith('http')
+                    ? endpoint
+                    : `${this.baseUrl}/${endpoint.replace(/^\//, '')}`;
+                let res = await Network.post(
+                    `${url}?d=${Date.now()}`,
+                    this._buildAjaxHeaders(`${this.baseUrl}/bookmarker/`),
+                    body
+                );
+                if (res.status === 200 && res.body) {
+                    return this._parseAjaxFavoriteItems(res.body, toAbsUrl);
                 }
+                return null;
+            };
 
-                let maxPage = comics.length >= pageSize ? page + 1 : page;
-                return {
-                    comics: comics,
-                    maxPage: Math.max(1, maxPage)
-                };
+            let candidates = [];
+            if (cfg) {
+                let pageIndex = cfg.startPage >= 2 ? (cfg.startPage + page - 1) : page;
+                let parts = [`pageindex=${pageIndex}`, `ps=${cfg.ps || 12}`, `pagesize=${cfg.ps || 12}`];
+                if (cfg.t) parts.push(`t=${cfg.t}`);
+                if (cfg.tp) parts.push(`tp=${cfg.tp}`);
+                if (cfg.action) parts.push(`action=${encodeURIComponent(cfg.action)}`);
+                candidates.push({ endpoint: `bookmarker/${cfg.endpoint}`, body: parts.join('&') });
+            } else {
+                candidates.push({ endpoint: 'bookmarker/pagerdata.ashx', body: `t=5&pageindex=${page + 1}&ps=12` });
+                candidates.push({ endpoint: 'bookmarker/pagerdata.ashx', body: `t=5&pageindex=${page}&ps=24` });
             }
 
-            if (page > 1) {
-                return {
-                    comics: [],
-                    maxPage: page - 1
-                };
-            }
-
-            // Fallback: parse initial /bookmarker/ HTML if pagerdata.ashx returns empty
-            let res = await Network.get(
-                `${this.baseUrl}/bookmarker/`,
-                Object.assign(this._buildHeaders(), { 'cache-time': 'no' })
-            );
-            if (res.status === 401 || res.status === 302) {
-                throw 'Login expired';
-            }
-            if (res.status !== 200) {
-                throw `加载收藏失败，状态码: ${res.status}`;
-            }
-
-            let html = res.body || '';
-            if (html.includes('id="txt_name"') || html.includes('用户登录_漫画人')) {
-                throw 'Login expired';
-            }
-
-            let doc = new HtmlDocument(html);
-            try {
-                let comics = [];
-                let seen = new Set();
-
-                let gridItems = doc.querySelectorAll('.manga-list-2 li, .manga-list li, .classList li');
-                for (let item of gridItems) {
-                    let a = item.querySelector('.manga-list-2-title a')
-                        || item.querySelector('.manga-list-1-title a')
-                        || item.querySelector('a');
-                    if (!a) continue;
-
-                    let href = a.attributes['href'];
-                    if (!href || href.startsWith('javascript')) continue;
-                    href = toAbsUrl(href);
-                    if (seen.has(href)) continue;
-
-                    let title = a.attributes['title']?.trim()
-                        || item.querySelector('.manga-list-2-title')?.text?.trim()
-                        || item.querySelector('.manga-list-1-title')?.text?.trim()
-                        || item.querySelector('p.l a')?.text?.trim()
-                        || a.text?.trim()
-                        || '';
-
-                    let img = item.querySelector('img');
-                    let cover = toAbsUrl(img ? (img.attributes['data-src'] || img.attributes['src'] || '') : '');
-
-                    let tip = item.querySelector('.manga-list-2-tip')
-                        || item.querySelector('.manga-list-1-tip')
-                        || item.querySelector('p.s');
-                    let desc = tip ? tip.text.trim() : '';
-
-                    let badgeNode = item.querySelector('.manga-list-1-cover-logo-font');
-                    let badge = badgeNode ? badgeNode.text.trim() : '';
-
-                    seen.add(href);
-                    comics.push(new Comic({
-                        id: href,
-                        title: title,
-                        cover: cover,
-                        description: desc,
-                        tags: badge ? [badge] : []
-                    }));
+            for (let cand of candidates) {
+                let items = await tryFetchAjax(cand.endpoint, cand.body);
+                if (items && items.length > 0) {
+                    for (let c of items) {
+                        if (!this._favSeenIds.has(c.id)) {
+                            this._favSeenIds.add(c.id);
+                            newComics.push(c);
+                        }
+                    }
+                    if (newComics.length > 0) break;
                 }
-
-                return {
-                    comics: comics,
-                    maxPage: 1
-                };
-            } finally {
-                doc.dispose();
             }
+
+            return {
+                comics: newComics,
+                maxPage: newComics.length > 0 ? page + 1 : page - 1
+            };
         }
     }
 
