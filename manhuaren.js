@@ -4,7 +4,7 @@ class ManHuaRen extends ComicSource {
 
     key = "manhuaren"
 
-    version = "1.0.10"
+    version = "1.0.11"
 
     minAppVersion = "1.6.0"
 
@@ -1492,29 +1492,43 @@ class ManHuaRen extends ComicSource {
                 doc.dispose();
             }
 
-            // 依照 loadNewBookmarker.js 迴圈抓完剩餘分頁（每次 21 筆）
-            const pageSize = 21;
-            const maxLoopPages = 50;
-            for (let pageIndex = 2; pageIndex <= maxLoopPages; pageIndex++) {
-                let ajaxRes = await Network.post(
-                    `${this.baseUrl}/dm5.ashx?d=${Date.now()}`,
-                    this._buildAjaxHeaders(`${this.baseUrl}/bookmarker/`),
-                    `action=getmorebookmarkers&pageindex=${pageIndex}&pagesize=${pageSize}&sort=1`
-                );
-                if (ajaxRes.status !== 200 || !ajaxRes.body) break;
-
-                let moreComics = this._parseAjaxFavoriteItems(ajaxRes.body, toAbsUrl);
-                if (!moreComics || moreComics.length === 0) break;
-
-                let added = 0;
-                for (let c of moreComics) {
-                    if (!seen.has(c.id)) {
-                        seen.add(c.id);
-                        comics.push(c);
-                        added++;
+            // 依照 loadNewBookmarker.js 迴圈抓完剩餘分頁（從 /bookmarker/ 初始 21 筆之後開始）
+            // 先抓取已顯示的數量之後的頁數，使用較大的 pagesize 減少請求次數，並加上逾時重試與保護
+            const initialPageSize = 21;
+            const pageSize = 50;
+            const maxLoopPages = 30;
+            // 若第 1 頁未滿 21 筆，代表已全部顯示完畢，不需再請求 dm5.ashx
+            if (comics.length >= initialPageSize) {
+                let startOffset = comics.length;
+                // 若用 pagesize=50，pageindex=1 會包含前 50 筆（自動去重），pageindex=2 為 51~100...
+                let startPage = Math.max(1, Math.floor(startOffset / pageSize) + 1);
+                for (let pageIndex = startPage; pageIndex <= maxLoopPages; pageIndex++) {
+                    let ajaxRes = null;
+                    for (let attempt = 0; attempt < 2; attempt++) {
+                        try {
+                            ajaxRes = await Network.post(
+                                `${this.baseUrl}/dm5.ashx?d=${Date.now()}`,
+                                this._buildAjaxHeaders(`${this.baseUrl}/bookmarker/`),
+                                `action=getmorebookmarkers&pageindex=${pageIndex}&pagesize=${pageSize}&sort=1`
+                            );
+                            if (ajaxRes && ajaxRes.status === 200) break;
+                        } catch (e) {
+                            ajaxRes = null;
+                        }
                     }
+                    if (!ajaxRes || ajaxRes.status !== 200 || !ajaxRes.body) break;
+
+                    let moreComics = this._parseAjaxFavoriteItems(ajaxRes.body, toAbsUrl);
+                    if (!moreComics || moreComics.length === 0) break;
+
+                    for (let c of moreComics) {
+                        if (!seen.has(c.id)) {
+                            seen.add(c.id);
+                            comics.push(c);
+                        }
+                    }
+                    if (moreComics.length < pageSize) break;
                 }
-                if (added === 0 || moreComics.length < pageSize) break;
             }
 
             return {
